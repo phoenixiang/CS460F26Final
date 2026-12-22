@@ -1,34 +1,585 @@
-<html>
-    <head>
-        <style>
-            body {
-                background-color: #000;
-                margin: 0;
-                padding: 0;
-                height: 100%;
-                overflow: hidden !important;
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Parry Sim</title>
+    <style>
+        :root {
+            color-scheme: dark;
+            font-family: "Segoe UI", sans-serif;
+            color: #f4ead7;
+            background: #10131b;
+        }
+
+        * {
+            box-sizing: border-box;
+        }
+
+        body {
+            width: 100vw;
+            height: 100vh;
+            margin: 0;
+            overflow: hidden;
+        }
+
+        #c {
+            display: block;
+            width: 100%;
+            height: 100%;
+        }
+
+        #fade {
+            position: fixed;
+            inset: 0;
+            z-index: 2;
+            background: #000;
+            opacity: 0;
+            pointer-events: none;
+        }
+
+        #hud {
+            position: fixed;
+            top: 16px;
+            left: 18px;
+            z-index: 1;
+            padding: 10px 14px;
+            border: 1px solid rgba(244, 234, 215, 0.25);
+            border-radius: 6px;
+            background: rgba(16, 19, 27, 0.72);
+            color: #f4ead7;
+            font-size: 14px;
+            letter-spacing: 0.04em;
+            line-height: 1.5;
+            pointer-events: none;
+        }
+    </style>
+    <script type="module">
+        import * as THREE from 'https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.module.js';
+
+        // Replace these relative paths with your artwork. Character images should be
+        // transparent PNGs; the enemy art is displayed at exactly twice player height.
+        const SPRITE_FILES = {
+            background: 'assets/background.png',
+            player: {
+                idle: 'assets/player/idle.png',
+                parryUp: 'assets/player/up-parry.png',
+                parryRight: 'assets/player/forth-parry.png',
+                parryDown: 'assets/player/down-parry.png',
+                riposte: 'assets/player/attack.png',
+                death: 'assets/player/death.png'
+            },
+            enemy: {
+                idle: 'assets/enemy/idle.png',
+                attackUp: 'assets/enemy/up-attack.png',
+                attackForward: 'assets/enemy/forth-attack.png',
+                attackDown: 'assets/enemy/down-attack.png',
+                stun: 'assets/enemy/stun.png',
+                death: 'assets/enemy/death.png'
             }
-            #c {
-                width: 100%;
-                height: 100%;
-                display: block;
-            }
-        </style>
-        <title>Parry Sim</title>
-        <script type="module">
-            import * as THREE from 'https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.module.js';
-            
-            function main() {
-                const canvas = document.querySelector('#c');
-                const renderer = new THREE.WebGLRenderer({antialias: true, canvas});
+        };
+
+        const VIEW_HEIGHT = 9;
+        const PLAYER_HEIGHT = 2.35;
+        const ENEMY_HEIGHT = PLAYER_HEIGHT * 2;
+        const ENEMY_HEALTH = 5;
+        const PLAYER_HITS = 5;
+        const TELEGRAPH_SECONDS = 0.5;
+        const ENEMY_APPROACH_PAUSE = 0.35;
+        const ENEMY_ATTACK_DELAY = 0.25;
+        const STUN_SECONDS = 1;
+        const ATTACK_INTERVAL = 0.12;
+        const MAX_RIPOSTES_PER_STUN = 8;
+        const PLAYER_ACTION_SECONDS = 0.18;
+        const canvas = document.querySelector('#c');
+        const renderer = new THREE.WebGLRenderer({ antialias: true, canvas });
+        renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+        renderer.outputColorSpace = THREE.SRGBColorSpace;
+
+        const scene = new THREE.Scene();
+        const camera = new THREE.OrthographicCamera(-8, 8, VIEW_HEIGHT / 2, -VIEW_HEIGHT / 2, 0.1, 100);
+        camera.position.z = 20;
+        let viewWidth = 16;
+        const groundY = -VIEW_HEIGHT / 2 + 0.48;
+
+        const floor = new THREE.Mesh(
+            new THREE.PlaneGeometry(1, 1),
+            new THREE.MeshBasicMaterial({ color: 0x302c35 })
+        );
+        floor.position.set(0, groundY - 0.35, 0);
+        floor.scale.set(100, 0.7, 1);
+        scene.add(floor);
+
+        const backgroundFallback = makeBackgroundTexture();
+        const background = new THREE.Mesh(
+            new THREE.PlaneGeometry(1, 1),
+            new THREE.MeshBasicMaterial({ map: backgroundFallback })
+        );
+        background.position.z = -5;
+        scene.add(background);
+
+        const player = makeCharacter('player', PLAYER_HEIGHT);
+        const enemy = makeCharacter('enemy', ENEMY_HEIGHT);
+        scene.add(player.sprite, enemy.sprite);
+
+        const fade = document.querySelector('#fade');
+        const playerHealthLabel = document.querySelector('#player-health');
+        const enemyHealthLabel = document.querySelector('#enemy-health');
+        const game = {
+            phase: 'entering',
+            timer: 0,
+            playerActionTimer: 0,
+            attackHeld: false,
+            attackTimer: 0,
+            attackCount: 0,
+            enemyHealth: ENEMY_HEALTH,
+            playerHits: PLAYER_HITS,
+            enemyAttack: null,
+            playerX: 0,
+            enemyTargetX: 0
+        };
+
+        function updateHud() {
+            playerHealthLabel.textContent = `HITS LEFT: ${game.playerHits}`;
+            enemyHealthLabel.textContent = `ENEMY HP: ${game.enemyHealth}`;
+        }
+        updateHud();
+
+        function makeBackgroundTexture() {
+            const art = document.createElement('canvas');
+            art.width = 32;
+            art.height = 18;
+            const ctx = art.getContext('2d');
+            const gradient = ctx.createLinearGradient(0, 0, 0, art.height);
+            gradient.addColorStop(0, '#192334');
+            gradient.addColorStop(0.7, '#51414a');
+            gradient.addColorStop(1, '#796052');
+            ctx.fillStyle = gradient;
+            ctx.fillRect(0, 0, art.width, art.height);
+            ctx.fillStyle = 'rgba(230, 190, 133, 0.14)';
+            ctx.beginPath();
+            ctx.arc(24, 5, 2.4, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.fillStyle = 'rgba(12, 16, 25, 0.55)';
+            ctx.fillRect(0, 14, art.width, 4);
+            return new THREE.CanvasTexture(art);
+        }
+
+        function makeFallbackTexture(kind, pose) {
+            const art = document.createElement('canvas');
+            art.width = 256;
+            art.height = 384;
+            const ctx = art.getContext('2d');
+            const isPlayer = kind === 'player';
+            const body = isPlayer ? '#d9c8a9' : '#745663';
+            const armor = isPlayer ? '#738896' : '#a77855';
+            const blade = '#dce4e5';
+
+            ctx.fillStyle = isPlayer ? 'rgba(23, 31, 42, .28)' : 'rgba(23, 18, 27, .32)';
+            ctx.beginPath();
+            ctx.ellipse(128, 365, 72, 12, 0, 0, Math.PI * 2);
+            ctx.fill();
+
+            ctx.fillStyle = armor;
+            ctx.fillRect(90, 187, 76, 110);
+            ctx.fillStyle = body;
+            ctx.beginPath();
+            ctx.arc(128, 115, 42, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.fillStyle = isPlayer ? '#3d4b5c' : '#4a303e';
+            ctx.fillRect(90, 105, 76, 13);
+
+            ctx.fillStyle = armor;
+            ctx.fillRect(92, 288, 25, 73);
+            ctx.fillRect(139, 288, 25, 73);
+            ctx.fillStyle = body;
+            ctx.fillRect(82, 352, 43, 13);
+            ctx.fillRect(132, 352, 43, 13);
+
+            ctx.strokeStyle = armor;
+            ctx.lineWidth = 18;
+            ctx.lineCap = 'round';
+            ctx.beginPath();
+            ctx.moveTo(98, 205);
+            ctx.lineTo(65, 265);
+            ctx.stroke();
+            ctx.beginPath();
+            ctx.moveTo(158, 205);
+            ctx.lineTo(188, 254);
+            ctx.stroke();
+
+            let swordAngle = 0.34;
+            if (pose === 'parryUp' || pose === 'attackUp') swordAngle = -0.75;
+            if (pose === 'parryDown' || pose === 'attackDown') swordAngle = 0.95;
+            if (pose === 'riposte' || pose === 'parryRight' || pose === 'attackForward') swordAngle = 0.08;
+            if (pose === 'death') swordAngle = 1.2;
+            const swordDirection = isPlayer ? 1 : -1;
+            ctx.save();
+            ctx.translate(isPlayer ? 185 : 71, 255);
+            ctx.rotate(swordAngle * swordDirection);
+            ctx.fillStyle = '#795b3f';
+            ctx.fillRect(-6, -8, 12, 22);
+            ctx.fillStyle = blade;
+            ctx.beginPath();
+            ctx.moveTo(-5, -8);
+            ctx.lineTo(0, isPlayer ? -145 : -210);
+            ctx.lineTo(5, -8);
+            ctx.closePath();
+            ctx.fill();
+            ctx.restore();
+
+            if (pose === 'death') {
+                ctx.fillStyle = 'rgba(125, 45, 50, .72)';
+                ctx.fillRect(72, 282, 112, 16);
             }
 
-            window.onload = function() {
-                console.log("Window Loaded.");
+            const texture = new THREE.CanvasTexture(art);
+            texture.colorSpace = THREE.SRGBColorSpace;
+            return texture;
+        }
+
+        function loadTexture(path, fallback, onLoad) {
+            new THREE.TextureLoader().load(
+                path,
+                texture => {
+                    texture.colorSpace = THREE.SRGBColorSpace;
+                    onLoad(texture);
+                },
+                undefined,
+                () => {
+                    console.warn(`Sprite not found: ${path}. Using fallback art.`);
+                }
+            );
+            return fallback;
+        }
+
+        function makeCharacter(kind, height) {
+            const poseTextures = {};
+            const loadedPoses = new Set();
+            const textureNames = kind === 'player'
+                ? ['idle', 'parryUp', 'parryRight', 'parryDown', 'riposte', 'death']
+                : ['idle', 'attackUp', 'attackForward', 'attackDown', 'stun', 'death'];
+            for (const pose of textureNames) {
+                poseTextures[pose] = makeFallbackTexture(kind, pose);
             }
-        </script>
-    </head>
-    <body>
-        <canvas id="c"></canvas>
-    </body>
+            const initialTexture = makeFallbackTexture(kind, 'idle');
+            const sprite = new THREE.Sprite(new THREE.SpriteMaterial({
+                map: initialTexture,
+                transparent: true,
+                depthTest: false
+            }));
+            sprite.scale.set(height * initialTexture.image.width / initialTexture.image.height, height, 1);
+            sprite.position.z = 1;
+
+            const character = { sprite, height, kind, currentPose: 'idle' };
+            character.setPose = pose => {
+                character.currentPose = pose;
+                const fallback = poseTextures[pose];
+                sprite.material.map = fallback;
+                sprite.material.needsUpdate = true;
+                const path = SPRITE_FILES[kind][pose];
+                if (path && !loadedPoses.has(pose)) {
+                    loadedPoses.add(pose);
+                    loadTexture(path, fallback, texture => {
+                        poseTextures[pose] = texture;
+                        if (texture.image && texture.image.width && texture.image.height) {
+                            sprite.scale.x = height * texture.image.width / texture.image.height;
+                        }
+                        if (character.currentPose === pose) {
+                            sprite.material.map = texture;
+                            sprite.material.needsUpdate = true;
+                        }
+                    });
+                }
+            };
+            character.setPose('idle');
+            return character;
+        }
+
+        function resize() {
+            const width = window.innerWidth;
+            const height = window.innerHeight;
+            viewWidth = VIEW_HEIGHT * width / height;
+            camera.left = -viewWidth / 2;
+            camera.right = viewWidth / 2;
+            camera.top = VIEW_HEIGHT / 2;
+            camera.bottom = -VIEW_HEIGHT / 2;
+            camera.updateProjectionMatrix();
+            renderer.setSize(width, height, false);
+            background.scale.set(viewWidth, VIEW_HEIGHT, 1);
+            floor.scale.x = viewWidth;
+            game.playerX = -viewWidth / 2 + Math.max(1.7, viewWidth * 0.14);
+            player.sprite.position.x = game.playerX;
+            player.sprite.position.y = groundY + PLAYER_HEIGHT / 2;
+            game.enemyTargetX = game.playerX + PLAYER_HEIGHT / 2 + ENEMY_HEIGHT / 2 + PLAYER_HEIGHT * 0.35;
+            enemy.sprite.position.y = groundY + ENEMY_HEIGHT / 2;
+            if (game.phase === 'entering') {
+                enemy.sprite.position.x = viewWidth / 2 + ENEMY_HEIGHT / 3;
+            }
+        }
+
+        function beginAttack() {
+            const attacks = ['up', 'forward', 'down'];
+            game.enemyAttack = attacks[Math.floor(Math.random() * attacks.length)];
+            enemy.setPose(`attack${game.enemyAttack[0].toUpperCase()}${game.enemyAttack.slice(1)}`);
+            game.phase = 'attack';
+            game.timer = TELEGRAPH_SECONDS;
+        }
+
+        function resolveParry(direction) {
+            const blocks = {
+                up: 'down',
+                forward: 'right',
+                down: 'up'
+            };
+            const playerPose = {
+                up: 'parryUp',
+                right: 'parryRight',
+                down: 'parryDown'
+            };
+            if (direction === blocks[game.enemyAttack]) {
+                player.setPose(playerPose[direction]);
+                enemy.setPose('idle');
+                game.phase = 'cooldown';
+                game.timer = ENEMY_ATTACK_DELAY;
+                game.playerActionTimer = PLAYER_ACTION_SECONDS;
+                return;
+            }
+
+            const ripostes = {
+                up: 'right',
+                down: 'down',
+                forward: 'up'
+            };
+            if (direction === ripostes[game.enemyAttack]) {
+                player.setPose(playerPose[direction]);
+                enemy.setPose('stun');
+                game.phase = 'stunned';
+                game.timer = STUN_SECONDS;
+                game.attackCount = 0;
+                game.attackTimer = 0;
+                game.playerActionTimer = PLAYER_ACTION_SECONDS;
+                return;
+            }
+
+            player.setPose(playerPose[direction]);
+            game.playerActionTimer = PLAYER_ACTION_SECONDS;
+        }
+
+        function takePlayerHit(actionPose = 'idle') {
+            game.playerHits -= 1;
+            updateHud();
+            if (game.playerHits <= 0) {
+                startPlayerDeath();
+                return;
+            }
+            player.setPose(actionPose);
+            enemy.setPose('idle');
+            game.phase = 'cooldown';
+            game.timer = ENEMY_ATTACK_DELAY;
+            game.playerActionTimer = actionPose === 'idle' ? 0 : PLAYER_ACTION_SECONDS;
+        }
+
+        function startPlayerDeath() {
+            if (game.phase === 'playerDeath' || game.phase === 'fadeOut') return;
+            game.phase = 'playerDeath';
+            game.timer = 0.65;
+            game.attackHeld = false;
+            player.setPose('death');
+        }
+
+        function startEnemyDeath() {
+            game.phase = 'enemyDeath';
+            game.timer = 0.9;
+            game.attackHeld = false;
+            enemy.setPose('death');
+            enemy.sprite.material.opacity = 1;
+        }
+
+        function resetEnemy() {
+            game.enemyHealth = ENEMY_HEALTH;
+            updateHud();
+            enemy.sprite.material.opacity = 1;
+            enemy.sprite.position.x = viewWidth / 2 + ENEMY_HEIGHT / 3;
+            enemy.setPose('idle');
+            game.phase = 'entering';
+            game.timer = 0;
+            game.enemyAttack = null;
+            game.attackCount = 0;
+            player.setPose('idle');
+        }
+
+        function tryPlayerAttack() {
+            if (game.phase === 'playerDeath' || game.phase === 'fadeOut' || game.phase === 'fadeIn') return;
+
+            const stunned = game.phase === 'stunned';
+            const idleAndInRange = enemy.currentPose === 'idle' &&
+                (game.phase === 'ready' || game.phase === 'cooldown');
+            if (!stunned && !idleAndInRange) {
+                player.setPose('riposte');
+                game.playerActionTimer = PLAYER_ACTION_SECONDS;
+                game.attackTimer = ATTACK_INTERVAL;
+                return;
+            }
+            if (stunned && game.attackCount >= MAX_RIPOSTES_PER_STUN) {
+                game.attackTimer = ATTACK_INTERVAL;
+                return;
+            }
+
+            if (stunned) game.attackCount += 1;
+            game.enemyHealth -= 1;
+            game.attackTimer = ATTACK_INTERVAL;
+            game.playerActionTimer = PLAYER_ACTION_SECONDS;
+            player.setPose('riposte');
+            updateHud();
+            if (game.enemyHealth <= 0) {
+                startEnemyDeath();
+            }
+        }
+
+        window.addEventListener('keydown', event => {
+            const directions = {
+                ArrowUp: 'up',
+                ArrowRight: 'right',
+                ArrowDown: 'down'
+            };
+            if (directions[event.key]) {
+                event.preventDefault();
+                if (game.phase === 'attack') {
+                    resolveParry(directions[event.key]);
+                } else if (game.phase !== 'playerDeath' && game.phase !== 'fadeOut' && game.phase !== 'fadeIn') {
+                    const pose = {
+                        up: 'parryUp',
+                        right: 'parryRight',
+                        down: 'parryDown'
+                    };
+                    player.setPose(pose[directions[event.key]]);
+                    game.playerActionTimer = PLAYER_ACTION_SECONDS;
+                }
+            } else if (event.code === 'Space') {
+                event.preventDefault();
+                game.attackHeld = true;
+                if (!event.repeat && game.attackTimer <= 0) tryPlayerAttack();
+            }
+        });
+
+        window.addEventListener('keyup', event => {
+            if (event.code === 'Space') game.attackHeld = false;
+        });
+        window.addEventListener('blur', () => {
+            game.attackHeld = false;
+        });
+
+        function update(delta) {
+            game.playerActionTimer = Math.max(0, game.playerActionTimer - delta);
+            if (game.playerActionTimer === 0 && game.phase !== 'playerDeath' && game.phase !== 'fadeOut') {
+                if (game.phase !== 'stunned' || player.currentPose === 'parryUp' ||
+                    player.currentPose === 'parryRight' || player.currentPose === 'parryDown' ||
+                    player.currentPose === 'riposte') {
+                    player.setPose('idle');
+                }
+            }
+
+            game.attackTimer = Math.max(0, game.attackTimer - delta);
+            if (game.attackHeld && game.attackTimer <= 0) tryPlayerAttack();
+
+            switch (game.phase) {
+                case 'entering':
+                    enemy.sprite.position.x = Math.max(
+                        game.enemyTargetX,
+                        enemy.sprite.position.x - delta * 8
+                    );
+                    if (enemy.sprite.position.x <= game.enemyTargetX) {
+                        enemy.sprite.position.x = game.enemyTargetX;
+                        enemy.setPose('idle');
+                        game.phase = 'ready';
+                        game.timer = ENEMY_APPROACH_PAUSE;
+                    }
+                    break;
+                case 'ready':
+                    game.timer -= delta;
+                    if (game.timer <= 0) beginAttack();
+                    break;
+                case 'attack':
+                    game.timer -= delta;
+                    if (game.timer <= 0) takePlayerHit();
+                    break;
+                case 'cooldown':
+                    game.timer -= delta;
+                    if (game.timer <= 0) beginAttack();
+                    break;
+                case 'stunned':
+                    game.timer -= delta;
+                    if (game.timer <= 0 && game.phase === 'stunned') {
+                        enemy.setPose('idle');
+                        game.phase = 'cooldown';
+                        game.timer = ENEMY_ATTACK_DELAY;
+                    }
+                    break;
+                case 'enemyDeath':
+                    game.timer -= delta;
+                    enemy.sprite.material.opacity = Math.max(0, game.timer / 0.9);
+                    if (game.timer <= 0) resetEnemy();
+                    break;
+                case 'playerDeath':
+                    game.timer -= delta;
+                    if (game.timer <= 0) {
+                        game.phase = 'fadeOut';
+                        game.timer = 0.9;
+                    }
+                    break;
+                case 'fadeOut':
+                    game.timer -= delta;
+                    fade.style.opacity = String(Math.min(1, 1 - game.timer / 0.9));
+                    if (game.timer <= 0) {
+                        player.setPose('idle');
+                        enemy.setPose('idle');
+                        enemy.sprite.material.opacity = 1;
+                        enemy.sprite.position.x = viewWidth / 2 + ENEMY_HEIGHT / 3;
+                        game.enemyHealth = ENEMY_HEALTH;
+                        game.enemyAttack = null;
+                        game.playerHits = PLAYER_HITS;
+                        updateHud();
+                        game.phase = 'fadeIn';
+                        game.timer = 0.7;
+                    }
+                    break;
+                case 'fadeIn':
+                    game.timer -= delta;
+                    fade.style.opacity = String(Math.max(0, game.timer / 0.7));
+                    if (game.timer <= 0) {
+                        fade.style.opacity = '0';
+                        game.phase = 'entering';
+                    }
+                    break;
+            }
+        }
+
+        let previousTime = performance.now();
+        function animate(now) {
+            requestAnimationFrame(animate);
+            const delta = Math.min((now - previousTime) / 1000, 0.05);
+            previousTime = now;
+            update(delta);
+            renderer.render(scene, camera);
+        }
+
+        loadTexture(SPRITE_FILES.background, backgroundFallback, texture => {
+            background.material.map = texture;
+            background.material.needsUpdate = true;
+        });
+        resize();
+        requestAnimationFrame(animate);
+        window.addEventListener('resize', resize);
+    </script>
+</head>
+<body>
+    <canvas id="c" aria-label="Parry Sim game"></canvas>
+    <div id="hud">
+        <div id="player-health"></div>
+        <div id="enemy-health"></div>
+        <div>↑ / → / ↓ PARRY · SPACE ATTACK</div>
+    </div>
+    <div id="fade"></div>
+</body>
 </html>
