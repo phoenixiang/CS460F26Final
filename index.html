@@ -88,7 +88,8 @@
         const ENEMY_APPROACH_PAUSE = 0.35;
         const ENEMY_ATTACK_DELAY = 0.25;
         const STUN_SECONDS = 1;
-        const ATTACK_INTERVAL = 0.12;
+        const BLOCK_SECONDS = 0.5;
+        const ATTACK_INTERVAL = 0.25;
         const MAX_RIPOSTES_PER_STUN = 8;
         const PLAYER_ACTION_SECONDS = 0.18;
         const canvas = document.querySelector('#c');
@@ -147,91 +148,28 @@
 
         function makeBackgroundTexture() {
             const art = document.createElement('canvas');
-            art.width = 32;
-            art.height = 18;
+            art.width = 1;
+            art.height = 1;
             const ctx = art.getContext('2d');
-            const gradient = ctx.createLinearGradient(0, 0, 0, art.height);
-            gradient.addColorStop(0, '#192334');
-            gradient.addColorStop(0.7, '#51414a');
-            gradient.addColorStop(1, '#796052');
-            ctx.fillStyle = gradient;
+            ctx.fillStyle = '#303847';
             ctx.fillRect(0, 0, art.width, art.height);
-            ctx.fillStyle = 'rgba(230, 190, 133, 0.14)';
-            ctx.beginPath();
-            ctx.arc(24, 5, 2.4, 0, Math.PI * 2);
-            ctx.fill();
-            ctx.fillStyle = 'rgba(12, 16, 25, 0.55)';
-            ctx.fillRect(0, 14, art.width, 4);
             return new THREE.CanvasTexture(art);
         }
 
-        function makeFallbackTexture(kind, pose) {
+        function makeFallbackTexture(kind) {
             const art = document.createElement('canvas');
-            art.width = 256;
-            art.height = 384;
+            art.width = 64;
+            art.height = 96;
             const ctx = art.getContext('2d');
             const isPlayer = kind === 'player';
-            const body = isPlayer ? '#d9c8a9' : '#745663';
-            const armor = isPlayer ? '#738896' : '#a77855';
-            const blade = '#dce4e5';
-
-            ctx.fillStyle = isPlayer ? 'rgba(23, 31, 42, .28)' : 'rgba(23, 18, 27, .32)';
+            const color = isPlayer ? '#738896' : '#a77855';
+            ctx.fillStyle = color;
+            ctx.fillRect(20, 38, 24, 34);
+            ctx.fillRect(13, 74, 12, 18);
+            ctx.fillRect(39, 74, 12, 18);
             ctx.beginPath();
-            ctx.ellipse(128, 365, 72, 12, 0, 0, Math.PI * 2);
+            ctx.arc(32, 24, 14, 0, Math.PI * 2);
             ctx.fill();
-
-            ctx.fillStyle = armor;
-            ctx.fillRect(90, 187, 76, 110);
-            ctx.fillStyle = body;
-            ctx.beginPath();
-            ctx.arc(128, 115, 42, 0, Math.PI * 2);
-            ctx.fill();
-            ctx.fillStyle = isPlayer ? '#3d4b5c' : '#4a303e';
-            ctx.fillRect(90, 105, 76, 13);
-
-            ctx.fillStyle = armor;
-            ctx.fillRect(92, 288, 25, 73);
-            ctx.fillRect(139, 288, 25, 73);
-            ctx.fillStyle = body;
-            ctx.fillRect(82, 352, 43, 13);
-            ctx.fillRect(132, 352, 43, 13);
-
-            ctx.strokeStyle = armor;
-            ctx.lineWidth = 18;
-            ctx.lineCap = 'round';
-            ctx.beginPath();
-            ctx.moveTo(98, 205);
-            ctx.lineTo(65, 265);
-            ctx.stroke();
-            ctx.beginPath();
-            ctx.moveTo(158, 205);
-            ctx.lineTo(188, 254);
-            ctx.stroke();
-
-            let swordAngle = 0.34;
-            if (pose === 'parryUp' || pose === 'attackUp') swordAngle = -0.75;
-            if (pose === 'parryDown' || pose === 'attackDown') swordAngle = 0.95;
-            if (pose === 'riposte' || pose === 'parryRight' || pose === 'attackForward') swordAngle = 0.08;
-            if (pose === 'death') swordAngle = 1.2;
-            const swordDirection = isPlayer ? 1 : -1;
-            ctx.save();
-            ctx.translate(isPlayer ? 185 : 71, 255);
-            ctx.rotate(swordAngle * swordDirection);
-            ctx.fillStyle = '#795b3f';
-            ctx.fillRect(-6, -8, 12, 22);
-            ctx.fillStyle = blade;
-            ctx.beginPath();
-            ctx.moveTo(-5, -8);
-            ctx.lineTo(0, isPlayer ? -145 : -210);
-            ctx.lineTo(5, -8);
-            ctx.closePath();
-            ctx.fill();
-            ctx.restore();
-
-            if (pose === 'death') {
-                ctx.fillStyle = 'rgba(125, 45, 50, .72)';
-                ctx.fillRect(72, 282, 112, 16);
-            }
 
             const texture = new THREE.CanvasTexture(art);
             texture.colorSpace = THREE.SRGBColorSpace;
@@ -259,10 +197,11 @@
             const textureNames = kind === 'player'
                 ? ['idle', 'parryUp', 'parryRight', 'parryDown', 'riposte', 'death']
                 : ['idle', 'attackUp', 'attackForward', 'attackDown', 'stun', 'death'];
+            const fallbackTexture = makeFallbackTexture(kind);
             for (const pose of textureNames) {
-                poseTextures[pose] = makeFallbackTexture(kind, pose);
+                poseTextures[pose] = fallbackTexture;
             }
-            const initialTexture = makeFallbackTexture(kind, 'idle');
+            const initialTexture = fallbackTexture;
             const sprite = new THREE.Sprite(new THREE.SpriteMaterial({
                 map: initialTexture,
                 transparent: true,
@@ -341,7 +280,7 @@
                 player.setPose(playerPose[direction]);
                 enemy.setPose('idle');
                 game.phase = 'cooldown';
-                game.timer = ENEMY_ATTACK_DELAY;
+                game.timer = BLOCK_SECONDS;
                 game.playerActionTimer = PLAYER_ACTION_SECONDS;
                 return;
             }
